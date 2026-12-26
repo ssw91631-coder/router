@@ -1,0 +1,162 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/router
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.router'
+              compileSdk 34
+              defaultConfig { applicationId 'com.example.router'; minSdk 24; targetSdk 34; versionCode 3; versionName '3.0' }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application android:label="شبكتي" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/example/router/MainActivity.kt <<'EOF'
+          package com.example.router
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private lateinit var web: WebView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.useWideViewPort = true
+                  web.settings.loadWithOverviewMode = true
+                  web.settings.builtInZoomControls = true
+                  web.settings.displayZoomControls = false
+                  web.webViewClient = WebViewClient()
+                  web.loadUrl("http://192.168.1.1/")
+
+                  val bar = LinearLayout(this)
+                  bar.addView(button("الأجهزة") { readDevices() }, LinearLayout.LayoutParams(0, -2, 1f))
+                  bar.addView(button("ريستارت") { confirmRestart() }, LinearLayout.LayoutParams(0, -2, 1f))
+
+                  val page = LinearLayout(this)
+                  page.orientation = LinearLayout.VERTICAL
+                  page.setPadding(0, 80, 0, 0)
+                  page.addView(bar)
+                  page.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+                  setContentView(page)
+              }
+
+              private fun button(label: String, action: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = label
+                  b.setTextColor(Color.WHITE)
+                  b.setBackgroundColor(Color.parseColor("#3D45D8"))
+                  b.setOnClickListener { action() }
+                  return b
+              }
+
+              private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+              private fun readDevices() {
+                  val js = """(function t(w){var s='';try{s=w.document.body.innerText}catch(e){}
+                      for(var i=0;i<w.frames.length;i++){s+=t(w.frames[i])}return s})(window)"""
+                  web.evaluateJavascript(js) { text ->
+                      val re = Regex("""(192\.168\.\d+\.\d+)(?:\\t|\s)+((?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})""")
+                      val found = re.findAll(text).map { it.groupValues[2] to it.groupValues[1] }.toList()
+                      if (found.isEmpty()) say("ادخل الأول على Network ثم WLAN ثم Associated Devices")
+                      else showList(found)
+                  }
+              }
+
+              private fun showList(found: List<Pair<String, String>>) {
+                  val saved = getSharedPreferences("names", 0)
+                  val rows = found.map { (mac, ip) ->
+                      (saved.getString(mac, null) ?: "جهاز غير معروف") + "\n" + ip + "  " + mac
+                  }.toTypedArray()
+                  AlertDialog.Builder(this)
+                      .setTitle("${found.size} أجهزة (اضغط للتسمية)")
+                      .setItems(rows) { _, i ->
+                          val input = EditText(this)
+                          AlertDialog.Builder(this).setTitle("اسم الجهاز").setView(input)
+                              .setPositiveButton("حفظ") { _, _ ->
+                                  saved.edit().putString(found[i].first, input.text.toString()).apply()
+                                  showList(found)
+                              }.show()
+                      }
+                      .setPositiveButton("قفل", null)
+                      .show()
+              }
+
+              private fun confirmRestart() {
+                  AlertDialog.Builder(this)
+                      .setMessage("النت هيفصل دقيقة أو اتنين. تكمل؟")
+                      .setPositiveButton("أيوه") { _, _ -> restart() }
+                      .setNegativeButton("لأ", null)
+                      .show()
+              }
+
+              private fun restart() {
+                  val js = """(function(){function g(m,u,b){var x=new XMLHttpRequest();x.open(m,u,false);
+                      if(b){x.setRequestHeader('Content-Type','application/x-www-form-urlencoded')}x.send(b);return x.responseText}
+                      var t=/session_token = "(\d+)"/.exec(g('GET','/template.gch?pid=1002&nextpage=status_dev_info_t.gch'));
+                      if(!t){return 'login'}
+                      g('POST','/getpage.gch?pid=1002&nextpage=manager_dev_conf_t.gch','IF_ACTION=devrestart&IF_ERRORSTR=SUCC&IF_ERRORPARAM=SUCC&IF_ERRORTYPE=-1&flag=1&_SESSION_TOKEN='+t[1]);
+                      return 'sent'})()"""
+                  web.evaluateJavascript(js) { r ->
+                      say(if (r.contains("login")) "سجّل دخول الأول" else "بص على لمبات الراوتر")
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - name: Publish link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create apk-${{ github.run_number }} app/build/outputs/apk/debug/app-debug.apk --title APK --notes APK
